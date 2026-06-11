@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+        The SDK declares the location + FGS permissions in its own manifest
+        and the merger picks them up. We only declare app-specific bits here.
+
+        On Android 9+ the app must use cleartext to talk to the dev stack
+        (http://10.0.2.2:8090 etc.) — that's gated to the dev variant via
+        network_security_config.xml.
+    -->
+
+    <application
+        android:allowBackup="false"
+        android:label="movex.geo example"
+        android:icon="@android:drawable/sym_def_app_icon"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        tools:targetApi="34">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="movex.geo">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

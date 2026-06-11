@@ -1,0 +1,16 @@
+# Built artefacts
+.gradle/
+build/
+**/build/
+
+# Local config (per-developer SDK location, etc.)
+local.properties
+
+# IDE state
+.idea/
+*.iml
+.vscode/
+.kotlin/
+
+# OS clutter
+.DS_Store
