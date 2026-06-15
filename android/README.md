@@ -1,108 +1,272 @@
-# movex.geo — Android sample
+# movex.geo — Android integration guide
 
-Minimal Jetpack Compose app that exercises every public surface of the
-[`com.movexgeo:sdk`](https://central.sonatype.com/artifact/com.movexgeo/sdk)
-Android library. The app pulls the SDK as a normal Maven Central
-artefact — there is **no local SDK substitution** in this repo; the
-sample is meant to mirror what a real integrator would do.
+Step-by-step guide to adding the movex.geo Android SDK to your app.
+The sample app in this folder is a complete working reference — every
+code snippet below points to the exact file and line in
+[`app/src/main/kotlin/movex/geo/example/MainActivity.kt`](app/src/main/kotlin/movex/geo/example/MainActivity.kt).
 
 ## Prerequisites
 
-| Tool | Version |
+| | |
 |---|---|
+| Min Android API | 24 (Android 7.0) |
+| Compile / target SDK | 35 (Android 14) |
+| Kotlin | 2.0+ |
 | Android Studio | Koala (2024.1.1) or newer |
-| JDK | 17 (bundled with current Android Studio) |
-| Android SDK | platform 35, build-tools 35.0.0, NDK not required |
-| Emulator / device | API 24+ (Android 7.0+); API 30+ recommended for the full permission flow |
+| JDK | 17 |
 
-The Gradle wrapper handles everything else — no need to install Gradle yourself.
+## 1. Add the dependency
 
-## Quick start (local dev backend)
+In your app module's `build.gradle.kts`:
 
-The sample defaults target the same local stack the [movex-geo](https://github.com/city-mall/movex-geo)
-repo runs via `./test/e2e/fasttrack.sh` / `make dev-up`. The emulator
-reaches the host machine at `http://10.0.2.2:8090` (the magic
-`10.0.2.2` is the emulator's view of the host's `localhost`).
-
-1. Bring up the backend on your Mac:
-   ```sh
-   cd <path-to-movex-geo>
-   KEEP_RUNNING=1 ./test/e2e/fasttrack.sh
-   ```
-2. Boot an emulator (Android Studio → Device Manager → Play, or
-   `emulator -avd <your-avd>`).
-3. From this directory:
-   ```sh
-   ./gradlew :app:installDebug
-   adb shell am start -n com.movexgeo.example/movex.geo.example.MainActivity
-   ```
-   Or just open this folder in Android Studio and hit ⌘R.
-4. In the app: grant location → tap **Initialize** → **Verify**
-   (Identity should show `tier: paid`) → **Track once** (Bengaluru
-   default) → watch the events poll surface the entered_geofence event.
-
-Default dev key wired in: `pub_live_devkey_paid`. Override via the
-command line — see *Overriding key + endpoint* below.
-
-## Quick start (production endpoint)
-
-```sh
-./gradlew :app:installDebug \
-    -PmovexGeoKey=pub_live_<your-published-key> \
-    -PmovexGeoEndpoint=production
+```kotlin
+dependencies {
+    implementation("com.movexgeo:sdk:2.0.0")
+}
 ```
 
-`production` resolves to `https://movex.citymall.live` (the
-path-routed single host). Cert pinning is currently disabled at the
-SDK level pending real SPKI hashes — re-enable post-cluster-deploy.
+The SDK lives on Maven Central. Make sure `mavenCentral()` is in your
+`settings.gradle.kts`:
 
-## Overriding key + endpoint
+```kotlin
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+```
 
-The app reads two `buildConfigField` values:
+→ Reference: [`app/build.gradle.kts`](app/build.gradle.kts) +
+[`settings.gradle.kts`](settings.gradle.kts).
 
-| Field | Default | Override flag |
+## 2. Get your publishable key
+
+Sign up at [movex.geo](https://movex.geo) to create a project. You'll
+get two keys:
+
+- `pub_live_…` — for the mobile client (this SDK). Safe to ship.
+- `sk_live_…` — server-only secret. **Never ship in your app.**
+
+## 3. Initialize the SDK
+
+In your `Application.onCreate()` (or before first use):
+
+```kotlin
+import movex.geo.Endpoints
+import movex.geo.MovexGeo
+
+MovexGeo.initialize(
+    context = applicationContext,
+    publishableKey = "pub_live_…",
+    endpoints = Endpoints.production(),
+)
+MovexGeo.setUserId("u_42")   // your end-user id; optional
+```
+
+`initialize` is synchronous — no network call. The first
+network-bearing call (`verify`, `trackOnce`, `startTracking`) is what
+surfaces an invalid key.
+
+→ Reference: [`MainActivity.kt:81-82`](app/src/main/kotlin/movex/geo/example/MainActivity.kt).
+
+## 4. Request runtime permissions
+
+The SDK **does not auto-prompt** for permissions. Use the standard
+`ActivityResultContracts` flow.
+
+### Foreground location (required for all presets)
+
+```kotlin
+private val foregroundLauncher = registerForActivityResult(
+    ActivityResultContracts.RequestMultiplePermissions()
+) { results -> /* check the map */ }
+
+// trigger when ready:
+foregroundLauncher.launch(arrayOf(
+    Manifest.permission.ACCESS_COARSE_LOCATION,
+    Manifest.permission.ACCESS_FINE_LOCATION,
+))
+```
+
+→ Reference: [`MainActivity.kt:51-55`](app/src/main/kotlin/movex/geo/example/MainActivity.kt) (launcher),
+[`MainActivity.kt:100`](app/src/main/kotlin/movex/geo/example/MainActivity.kt) (call site).
+
+### Background location (Android 10+ — for tracking when the app is backgrounded)
+
+The OS rules for requesting `ACCESS_BACKGROUND_LOCATION` change by
+version. The SDK's `Permissions.planBackgroundLocationRequest(context)`
+helper hides this — call it and follow the returned `Outcome`:
+
+```kotlin
+when (val plan = Permissions.planBackgroundLocationRequest(this)) {
+    Permissions.BackgroundLocationOutcome.Granted          -> { /* already on */ }
+    Permissions.BackgroundLocationOutcome.NeedsForegroundFirst -> { /* request foreground first */ }
+    is Permissions.BackgroundLocationOutcome.CanRequestRuntime  -> backgroundLauncher.launch(plan.permission)
+    Permissions.BackgroundLocationOutcome.NeedsSettings    -> { /* open app settings — OS forbids the dialog */ }
+}
+```
+
+→ Reference: [`MainActivity.kt:111-120`](app/src/main/kotlin/movex/geo/example/MainActivity.kt).
+
+### Notifications (Android 13+ — for the persistent foreground-service notification)
+
+```kotlin
+notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+```
+
+→ Reference: [`MainActivity.kt:57-61`](app/src/main/kotlin/movex/geo/example/MainActivity.kt).
+
+## 5. Verify your key works
+
+```kotlin
+lifecycleScope.launch {
+    val info = MovexGeo.verify()   // GET /v1/me
+    Log.d("MovexGeo", "project=${info.projectId} tier=${info.tier}")
+}
+```
+
+If this resolves without an exception, your key is good. Common
+exception cases: `MovexGeoError.Auth.Invalid` (wrong key),
+`MovexGeoError.Auth.Revoked` (key was disabled in the dashboard),
+`MovexGeoError.Network` (connectivity / wrong endpoint).
+
+→ Reference: [`MainActivity.kt:124`](app/src/main/kotlin/movex/geo/example/MainActivity.kt).
+
+## 6. Send a single location ping
+
+For accuracy-critical moments (delivery marking, OTP scan, etc.):
+
+```kotlin
+lifecycleScope.launch {
+    val resp = MovexGeo.trackOnce()
+    // resp.accepted == true on HTTP 2xx
+}
+```
+
+`trackOnce()` reads from `LocationManager` itself; pass explicit
+coordinates with `trackOnce(lat, lng, accuracyM)` if you already have
+a fix.
+
+→ Reference: [`MainActivity.kt:133-136`](app/src/main/kotlin/movex/geo/example/MainActivity.kt).
+
+## 7. Continuous tracking
+
+```kotlin
+import movex.geo.TrackingPreset
+
+MovexGeo.startTracking(preset = TrackingPreset.RESPONSIVE)
+// later:
+MovexGeo.stopTracking()
+```
+
+Preset matrix:
+
+| Preset | Use case | Battery target |
 |---|---|---|
-| `MOVEX_GEO_KEY` | `pub_live_devkey_paid` | `-PmovexGeoKey=...` |
-| `MOVEX_GEO_ENDPOINT` | `localDev` (= `http://10.0.2.2:8090/8091/8093`) | `-PmovexGeoEndpoint=production` |
+| `EFFICIENT` | "Did device wake up today" | ≤ 1.5%/day |
+| `RESPONSIVE` | Default rider / fleet tracking | ≤ 6%/day |
+| `ADAPTIVE` | Delivery / dispatch heartbeat | ≤ 7%/day |
+| `CONTINUOUS` | Active trip / navigation | "as the radio allows" |
 
-Both are baked into the APK at build time. For a quick A/B against
-two endpoints, do two installs into the same emulator with different
-applicationIds via gradle property overrides, or use product flavours
-if you need more.
+The motion state machine is on by default — GPS is suppressed while
+the device is stationary, saving 40-60% battery on parked-heavy days.
+Pass `MovexGeo.setMotionStateMachineEnabled(false)` before
+`startTracking()` to fall back to the always-on path.
 
-## What the sample exercises
+→ Reference: [`MainActivity.kt:142, 147`](app/src/main/kotlin/movex/geo/example/MainActivity.kt) (calls),
+[`MainActivity.kt:296-322`](app/src/main/kotlin/movex/geo/example/MainActivity.kt) (preset picker UI).
 
-- `MovexGeo.initialize(...)` + `setUserId(...)` + `setMotionStateMachineEnabled(...)`
-- Permission flow per OS version (Android 24 → 35), including the
-  background-location route to Settings on API 30+
-- `verify()` → resolves the key against the configured auth endpoint
-- `trackOnce(lat, lng)` for a single ping
-- `startTracking(preset)` / `stopTracking()` with the full preset
-  matrix (`EFFICIENT` / `RESPONSIVE` / `ADAPTIVE` / `CONTINUOUS`)
-- `onEvents { ... }` + `onLocations { ... }` callbacks with a live
-  tail in the UI
-- `drainBuffer()` for the offline ring
-- `BatteryHarness` — a 24h drain measurement scaffold ready for
-  custom telemetry hooks
+## 8. Receive geofence + trip events
 
-## Notes
+```kotlin
+val sub = MovexGeo.onEvents { event ->
+    when (event.eventType) {
+        "user.entered_geofence" -> handleEntry(event.geofenceId)
+        "user.exited_geofence"  -> handleExit(event.geofenceId)
+        "trip.arrived"          -> handleArrival(event.tripId)
+        // ... other event types
+    }
+}
+// when done: sub.remove()
+```
 
-- The dev backend uses HTTP; the app's `network_security_config.xml`
-  whitelists `10.0.2.2`, `10.0.3.2` (Genymotion's host), and
-  `localhost`. Production builds bypass this entirely — pinned HTTPS.
-- The SDK self-declares its mandatory location + FGS permissions in
-  its own AndroidManifest.xml; the merger picks them up. The host app
-  only declares app-specific bits (`network_security_config`, theme).
-- `ACTIVITY_RECOGNITION` is **host-opt-in** as of 2.0.0 — add to your
-  manifest if you want activity attribution in `LocationFix.activity`.
-  Not included in the sample because most fleets don't need it.
+The SDK long-polls `GET /v1/events` every 5s under the hood. Each
+event has a deterministic `event_id` so you can safely dedupe on the
+server.
+
+→ Reference: [`MainActivity.kt:85-88`](app/src/main/kotlin/movex/geo/example/MainActivity.kt).
+
+## 9. Stream raw location fixes (optional)
+
+```kotlin
+val sub = MovexGeo.onLocations { fix ->
+    // fix.lat, fix.lng, fix.accuracyM, fix.tsEvent, fix.source
+}
+```
+
+Useful for rendering a live map or driving custom logic on top of
+the SDK's fix stream.
+
+## 10. Offline buffer
+
+When the device loses connectivity, the SDK queues fixes (10k-entry
+ring buffer) and drains them automatically when the network returns.
+You can also drain manually:
+
+```kotlin
+val queued = MovexGeo.bufferedCount()
+val drained = MovexGeo.drainBuffer()
+```
+
+→ Reference: [`MainActivity.kt:152-154`](app/src/main/kotlin/movex/geo/example/MainActivity.kt).
+
+## 11. Diagnostics
+
+For a "service status" screen or support ticket attachment:
+
+```kotlin
+val d = MovexGeo.diagnose()
+// d.permissions, d.batteryOptimizationsIgnored, d.gmsAvailable,
+// d.locationProvider, d.bufferedFixCount, d.sdkVersion, etc.
+```
+
+→ Reference: [`MainActivity.kt:165`](app/src/main/kotlin/movex/geo/example/MainActivity.kt).
+
+## Running the sample app
+
+1. Open this folder in Android Studio.
+2. Edit [`app/build.gradle.kts`](app/build.gradle.kts) — replace the
+   default `MOVEX_GEO_KEY` with your `pub_live_…` key:
+   ```kotlin
+   buildConfigField(
+       "String", "MOVEX_GEO_KEY",
+       "\"${project.findProperty("movexGeoKey") ?: "pub_live_<your-key>"}\"",
+   )
+   ```
+3. Click ▶ Run, or from the command line:
+   ```sh
+   ./gradlew :app:installDebug
+   ```
+
+## Production checklist
+
+- `targetSdk = 35` (Play Store requirement as of 2025)
+- Background location flow tested on a fresh install (the OS prompts
+  only once)
+- `ACTIVITY_RECOGNITION` opted in to your manifest if you want
+  `LocationFix.activity` populated
+- Verify the kill-survival path: `adb shell am kill <your-package>`
+  and confirm tracking resumes
+- Remove any debug logs that print the `pub_live_…` key
 
 ## Troubleshooting
 
-| Symptom | Likely cause |
+| Symptom | Cause / fix |
 |---|---|
-| `Could not find com.movexgeo:sdk:2.0.0` | Maven Central propagation lag (rare) — wait a few minutes or use `--refresh-dependencies` |
-| `Unable to resolve host "10.0.2.2"` from the emulator | Backend isn't running on the host — `make dev-up` in the movex-geo repo |
-| `network: failed to connect` from the app | Wrong endpoint preset; double-check `MOVEX_GEO_ENDPOINT` baked into the build |
-| `auth.invalid` | The key in `MOVEX_GEO_KEY` doesn't exist in the backend's `admin.api_keys` |
-| App installs but no events ever appear in the Log | Permission denied for background location; trace via `adb shell dumpsys location \| grep -i location` |
+| `Could not find com.movexgeo:sdk:2.0.0` | Add `mavenCentral()` to your `settings.gradle.kts` repositories block |
+| `MovexGeoError.Auth.Invalid` | Wrong / typo'd `pub_live_…` key |
+| `MovexGeoError.Network: failed to connect` | Check `Endpoints.production()` is correct; check device has internet |
+| App installs but no events appear | Background location permission denied; check with `MovexGeo.diagnose().permissions` |
+| Tracking stops after app is swipe-killed | Foreground-service path requires the notification permission on Android 13+ |
+| Battery drains faster than expected | Use `EFFICIENT` or `ADAPTIVE` preset; confirm motion FSM is on (`setMotionStateMachineEnabled(true)`, the default) |
